@@ -1,3 +1,6 @@
+import os
+os.environ["QT_API"] = "pyside6" #for pycharm compatibility
+
 import numpy as np
 from pathlib import Path
 
@@ -73,8 +76,10 @@ class DAQ_1DViewer_FLCC3001(DAQ_Viewer_base):
         """
 
         if self.is_master:
-            self.controller = stresing.init_driver()  #initiate the driver
-            initialized = isinstance(self.controller, int) and self.controller > 0 #True if at least one board is detected
+            n_boards = stresing.init_driver()  #initiate the driver
+            self.controller = stresing
+            initialized = n_boards > 0 #True if at least one board is detected
+            print(initialized)
         else:
             self.controller = controller
             initialized = True
@@ -103,7 +108,7 @@ class DAQ_1DViewer_FLCC3001(DAQ_Viewer_base):
         if self.is_master and self.controller is not None:
             self.controller.exit_driver()
 
-    def grab_data(self):
+    def grab_data(self, Naverage=1, **kwargs):
         """Start a grab from the detector
         """
         ##synchrone version (blocking function)
@@ -112,9 +117,8 @@ class DAQ_1DViewer_FLCC3001(DAQ_Viewer_base):
         frame_buffer_2d = self.controller.copy_all_data_2d(drvno=drvno)
         avgA = np.mean([row for i, row in enumerate(frame_buffer_2d) if i % 2 == 0], axis=0) #Channel A
         avgB = np.mean([row for i, row in enumerate(frame_buffer_2d) if i % 2 == 1], axis=0) #Channel B
-        data_tot = np.vstack((avgA, avgB))
         self.dte_signal.emit(DataToExport('stresing',
-                                          data=[DataFromPlugins(name='Cameras', data=data_tot,
+                                          data=[DataFromPlugins(name='stresing', data=[avgA, avgB],
                                                                 dim='Data1D', labels=['Channel A', 'Channel B'],
                                                                 axes=[self.x_axis])]))
 
@@ -145,7 +149,7 @@ class DAQ_1DViewer_FLCC3001(DAQ_Viewer_base):
         Parameters
         ----------
         param: Parameter
-            A given parameter (within detector_settings) whose value has been changed by the user
+            A given parameter (with   in detector_settings) whose value has been changed by the user
         """
         '''
         ## TODO for your custom plugin
