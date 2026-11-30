@@ -7,10 +7,14 @@ a test and replace the plugin class and the fake controller, for instance::
     actuator = make_actuator(DAQ_Move_<Name>)   # then monkeypatch the controller class with your fake before ini_stage
 """
 import pytest
+import numpy as np
+from types import SimpleNamespace
 
 from pymodaq.utils.plugin_testing import (make_actuator, make_detector, move_abs_and_wait, move_rel_and_wait,
                                           move_home_and_wait, grab_and_wait, assert_units, wait_for_signal,
                                           SignalTimeout)
+from pymodaq_data.data import Axis
+from pymodaq_plugins_stresing.daq_viewer_plugins.plugins_1D.daq_1Dviewer_FLCC3001 import DAQ_1DViewer_FLCC3001
 from example_mock_plugins import DAQ_Move_Fake, DAQ_1DViewer_Fake, DAQ_MultiAxes_Fake
 
 
@@ -92,3 +96,25 @@ class TestDetector:
 def test_harness_times_out_when_nothing_happens(qapp, actuator):
     with pytest.raises(SignalTimeout):
         wait_for_signal(actuator.move_done_signal, lambda: None, timeout_ms=100)
+
+
+def test_flcc3001_emits_each_channel_as_a_separate_trace():
+    emitted = []
+    rows = np.array([[1, 2], [10, 20], [3, 4], [30, 40]])
+    controller = SimpleNamespace(
+        init_measurement=lambda: None,
+        start_measurement_blocking=lambda: None,
+        copy_all_data_2d=lambda drvno: rows,
+    )
+    plugin = SimpleNamespace(
+        controller=controller,
+        x_axis=Axis(data=np.arange(2), label='Pixel', units='pixel', index=0),
+        dte_signal=SimpleNamespace(emit=emitted.append),
+    )
+
+    DAQ_1DViewer_FLCC3001.grab_data(plugin)
+
+    data = emitted[0].data[0]
+    assert len(data.data) == 2
+    np.testing.assert_array_equal(data.data[0], [2, 3])
+    np.testing.assert_array_equal(data.data[1], [20, 30])
