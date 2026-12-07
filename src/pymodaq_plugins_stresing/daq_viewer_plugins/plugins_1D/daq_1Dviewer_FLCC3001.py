@@ -42,17 +42,21 @@ class DAQ_1DViewer_FLCC3001(DAQ_Viewer_base):
     # TODO add your particular attributes here if any
 
     """
+
     params = comon_parameters+[
         {'title': 'Acquisition Settings:', 'name': 'acq_settings', 'type': 'group', 'children': [
 
                 {'title': 'Number of samples:', 'name': 'nos', 'type': 'int', 'value': 2, 'default': 2, 'min': 2, 'max':4294967295},
                 {'title': 'Number of blocks:', 'name': 'nob', 'type': 'int', 'value': 1, 'default': 1, 'min': 1, 'max':4294967295},
-                {'title': 'Continuous measurment:', 'name': 'cont_meas', 'type': 'bool', 'value': False},
-                {'title': 'Pause between two acquisitions (us):', 'name': 'int', 'type': 'int', 'value': 0, 'default': 0, 'min': 0, 'max':4294967295},
 
         ]}
         ]
 
+
+    """Useful only in escam software
+    {'title': 'Continuous measurment:', 'name': 'cont_meas', 'type': 'bool', 'value': False},
+                {'title': 'Pause between two acquisitions (us):', 'name': 'int', 'type': 'int', 'value': 0, 'default': 0, 'min': 0, 'max':4294967295},
+                """
     def ini_attributes(self):
 
         self.controller: stresing = None
@@ -151,13 +155,14 @@ class DAQ_1DViewer_FLCC3001(DAQ_Viewer_base):
         param: Parameter
             A given parameter (with   in detector_settings) whose value has been changed by the user
         """
-        '''
+
         ## TODO for your custom plugin
-        if param.name() == "a_parameter_you've_added_in_self.params":
-           self.controller.your_method_to_apply_this_param_change()
-#        elif ...
-        ##
-        '''
+        if param.name() == "nos":
+            stresing.settings.camera_settings[drvno].nos = param.value()
+        elif param.name() == "nob":
+            stresing.settings.camera_settings[drvno].nob = param.value()
+
+
 
 if __name__ == '__main__':
     main(__file__)
