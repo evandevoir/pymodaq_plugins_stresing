@@ -56,7 +56,7 @@ build-backend = "hatchling.build"
 source = "vcs"
 
 [tool.hatch.build.targets.wheel]
-packages = ["pymodaq_plugins_stresing"]
+packages = ["src/pymodaq_plugins_stresing"]
 
 [tool.pymodaq]
 # the "Operating System" and "Programming Language :: Python :: 3.x" classifiers are added when building the package,
