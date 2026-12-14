@@ -3,6 +3,7 @@ os.environ["QT_API"] = "pyside6" #for pycharm compatibility
 
 import numpy as np
 from pathlib import Path
+from qtpy.QtCore import Qt, Signal
 
 from pymodaq_utils.utils import ThreadCommand
 from pymodaq_data.data import DataToExport, Axis
@@ -43,10 +44,12 @@ class DAQ_1DViewer_FLCC3001(DAQ_Viewer_base):
 
     """
 
+    measurement_done_signal = Signal()
+
     params = comon_parameters+[
         {'title': 'Acquisition Settings:', 'name': 'acq_settings', 'type': 'group', 'children': [
 
-                {'title': 'Number of samples:', 'name': 'nos', 'type': 'int', 'value': 2, 'default': 2, 'min': 2, 'max':4294967295},
+                {'title': 'Number of samples:', 'name': 'nos', 'type': 'int', 'value': 1000, 'default': 1000, 'min': 2, 'max':4294967295},
                 {'title': 'Number of blocks:', 'name': 'nob', 'type': 'int', 'value': 1, 'default': 1, 'min': 1, 'max':4294967295},
 
         ]}
@@ -61,6 +64,9 @@ class DAQ_1DViewer_FLCC3001(DAQ_Viewer_base):
 
         self.controller: stresing = None
         self.x_axis = None
+        self._acquisition_active = False
+        self._measurement_done_hook = None
+        self.measurement_done_signal.connect(self._on_measurement_done, Qt.QueuedConnection)
         super().ini_attributes()
 
     def ini_detector(self, controller=None):
@@ -83,7 +89,9 @@ class DAQ_1DViewer_FLCC3001(DAQ_Viewer_base):
             n_boards = stresing.init_driver()  #initiate the driver
             self.controller = stresing
             initialized = n_boards > 0 #True if at least one board is detected
-            print(initialized)
+            if initialized:
+                self._measurement_done_hook = self.controller.set_measure_done_hook(
+                    self.measurement_done_signal.emit)
         else:
             self.controller = controller
             initialized = True
@@ -110,14 +118,31 @@ class DAQ_1DViewer_FLCC3001(DAQ_Viewer_base):
         # only the master owns the controller (a slave must not close the shared one) and ini_stage/ini_detector may
         # have failed before creating it, so close can be called while self.controller is still None
         if self.is_master and self.controller is not None:
+            self._acquisition_active = False
+            if self._measurement_done_hook is not None:
+                self._measurement_done_hook = self.controller.set_measure_done_hook(lambda: None)
             self.controller.exit_driver()
 
     def grab_data(self, Naverage=1, **kwargs):
         """Start a grab from the detector
         """
-        ##synchrone version (blocking function)
+        if self._acquisition_active:
+            raise RuntimeError('An acquisition is already in progress')
+
         self.controller.init_measurement()
-        self.controller.start_measurement_blocking()
+        self._acquisition_active = True
+        try:
+            self.controller.start_measurement_nonblocking()
+        except Exception:
+            self._acquisition_active = False
+            raise
+
+    def _on_measurement_done(self):
+        """Copy and emit data after the wrapper reports that acquisition is complete."""
+        if not self._acquisition_active:
+            return
+
+        self._acquisition_active = False
         frame_buffer_2d = self.controller.copy_all_data_2d(drvno=drvno)
         avgA = np.mean([row for i, row in enumerate(frame_buffer_2d) if i % 2 == 0], axis=0) #Channel A
         avgB = np.mean([row for i, row in enumerate(frame_buffer_2d) if i % 2 == 1], axis=0) #Channel B
@@ -126,23 +151,11 @@ class DAQ_1DViewer_FLCC3001(DAQ_Viewer_base):
                                                                 dim='Data1D', labels=['Channel A', 'Channel B'],
                                                                 axes=[self.x_axis])]))
 
-        """
-        ##asynchrone version (non-blocking function with callback)
-        self.controller.start_measurement_nonblocking()
-        #########################################################
-        """
-    '''    
-    def callback(self):
-        """optional asynchrone method called when the detector has finished its acquisition of data"""
-        data_tot = self.controller.copy_all_data_2d(drvno=drvno)
-        self.dte_signal.emit(DataToExport('myplugin',
-                                          data=[DataFromPlugins(name='Mock1', data=data_tot,
-                                                                dim='Data1D', labels=['dat0', 'data1'])]))
-    '''
-
     def stop(self):
         """Stop the current grab hardware wise if necessary"""
-        self.controller.abort_measurement()
+        self._acquisition_active = False
+        if self.controller is not None:
+            self.controller.abort_measurement()
         self.emit_status(ThreadCommand('Update_Status', ['Acquisition manually aborted']))
         ##############################
         return ''
@@ -156,11 +169,11 @@ class DAQ_1DViewer_FLCC3001(DAQ_Viewer_base):
             A given parameter (with   in detector_settings) whose value has been changed by the user
         """
 
-        ## TODO for your custom plugin
         if param.name() == "nos":
-            stresing.settings.camera_settings[drvno].nos = param.value()
+            stresing.settings.nos = param.value()
+
         elif param.name() == "nob":
-            stresing.settings.camera_settings[drvno].nob = param.value()
+            stresing.settings.nob = param.value()
 
 
 
