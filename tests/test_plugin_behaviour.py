@@ -14,7 +14,8 @@ from pymodaq.utils.plugin_testing import (make_actuator, make_detector, move_abs
                                           move_home_and_wait, grab_and_wait, assert_units, wait_for_signal,
                                           SignalTimeout)
 from pymodaq_data.data import Axis
-from pymodaq_plugins_stresing.daq_viewer_plugins.plugins_1D.daq_1Dviewer_FLCC3001 import DAQ_1DViewer_FLCC3001
+from pymodaq_plugins_stresing.daq_viewer_plugins.plugins_1D.daq_1Dviewer_FLCC3001 import (
+    DAQ_1DViewer_FLCC3001, stresing)
 from example_mock_plugins import DAQ_Move_Fake, DAQ_1DViewer_Fake, DAQ_MultiAxes_Fake
 
 
@@ -98,23 +99,96 @@ def test_harness_times_out_when_nothing_happens(qapp, actuator):
         wait_for_signal(actuator.move_done_signal, lambda: None, timeout_ms=100)
 
 
-def test_flcc3001_emits_each_channel_as_a_separate_trace():
+def test_flcc3001_emits_each_channel_after_async_acquisition_completes():
     emitted = []
+    calls = []
     rows = np.array([[1, 2], [10, 20], [3, 4], [30, 40]])
     controller = SimpleNamespace(
-        init_measurement=lambda: None,
-        start_measurement_blocking=lambda: None,
+        init_measurement=lambda: calls.append('init'),
+        start_measurement_nonblocking=lambda: calls.append('start'),
         copy_all_data_2d=lambda drvno: rows,
     )
     plugin = SimpleNamespace(
         controller=controller,
         x_axis=Axis(data=np.arange(2), label='Pixel', units='pixel', index=0),
+        _acquisition_active=False,
         dte_signal=SimpleNamespace(emit=emitted.append),
     )
 
     DAQ_1DViewer_FLCC3001.grab_data(plugin)
 
+    assert calls == ['init', 'start']
+    assert emitted == []
+
+    DAQ_1DViewer_FLCC3001._on_measurement_done(plugin)
+
     data = emitted[0].data[0]
     assert len(data.data) == 2
     np.testing.assert_array_equal(data.data[0], [2, 3])
     np.testing.assert_array_equal(data.data[1], [20, 30])
+
+
+def test_flcc3001_registers_and_retains_done_hook(monkeypatch):
+    callbacks = []
+    hook_reference = object()
+    monkeypatch.setattr(stresing, 'init_driver', lambda: 1)
+    monkeypatch.setattr(stresing, 'set_measure_done_hook',
+                        lambda callback: callbacks.append(callback) or hook_reference)
+    monkeypatch.setattr(stresing, 'settings', SimpleNamespace(
+        camera_settings=[SimpleNamespace(pixel=2)]))
+    callback = lambda: None
+    plugin = SimpleNamespace(
+        is_master=True,
+        controller=None,
+        _measurement_done_hook=None,
+        measurement_done_signal=SimpleNamespace(emit=callback),
+        dte_signal_temp=SimpleNamespace(emit=lambda data: None),
+    )
+
+    _, initialized = DAQ_1DViewer_FLCC3001.ini_detector(plugin)
+
+    assert initialized is True
+    assert callbacks == [callback]
+    assert plugin._measurement_done_hook is hook_reference
+
+
+def test_flcc3001_async_hook_delivers_data_through_qt_signal(qapp, monkeypatch):
+    callbacks = []
+    rows = np.array([[1, 2], [10, 20], [3, 4], [30, 40]])
+    monkeypatch.setattr(stresing, 'init_driver', lambda: 1)
+    monkeypatch.setattr(stresing, 'set_measure_done_hook',
+                        lambda callback: callbacks.append(callback) or callback)
+    monkeypatch.setattr(stresing, 'settings', SimpleNamespace(
+        camera_settings=[SimpleNamespace(pixel=2)]))
+    monkeypatch.setattr(stresing, 'init_measurement', lambda: None)
+    monkeypatch.setattr(stresing, 'start_measurement_nonblocking', lambda: callbacks[0]())
+    monkeypatch.setattr(stresing, 'copy_all_data_2d', lambda drvno: rows)
+    monkeypatch.setattr(stresing, 'exit_driver', lambda: None)
+
+    plugin = make_detector(DAQ_1DViewer_FLCC3001)
+    try:
+        dte = grab_and_wait(plugin)
+    finally:
+        plugin.close()
+
+    assert len(dte) == 1
+    np.testing.assert_array_equal(dte[0].data[0], [2, 3])
+    np.testing.assert_array_equal(dte[0].data[1], [20, 30])
+
+
+def test_flcc3001_stop_ignores_late_completion():
+    calls = []
+    plugin = SimpleNamespace(
+        _acquisition_active=True,
+        controller=SimpleNamespace(
+            abort_measurement=lambda: calls.append('abort'),
+            copy_all_data_2d=lambda drvno: pytest.fail('A stopped acquisition must not copy data'),
+        ),
+        emit_status=lambda command: None,
+    )
+
+    DAQ_1DViewer_FLCC3001.stop(plugin)
+    DAQ_1DViewer_FLCC3001._on_measurement_done(plugin)
+
+    assert calls == ['abort']
+    assert plugin._acquisition_active is False
