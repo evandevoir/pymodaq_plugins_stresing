@@ -96,6 +96,8 @@ class measurement_settings(Structure):
 		("contiuous_measurement", c_uint32),
 		("cont_pause_in_microseconds", c_uint32),
 		("camera_settings", camera_settings * 5)]
+
+_measurement_dimensions = None
 	
 def init_settings_struct(ms: measurement_settings):
 	"""
@@ -258,11 +260,24 @@ def init_measurement():
 	Raises:
 		Exception: If the DLL call returns a non-zero status (error), an exception is raised with the error message.
 	"""
+	global _measurement_dimensions
+	_measurement_dimensions = None
+	dimensions = [
+		(int(camera.pixel), int(settings.nos), int(settings.nob), max(1, int(camera.camcnt)))
+		for camera in settings.camera_settings
+	]
 	dll.DLLInitMeasurement.argtypes = [measurement_settings]
 	dll.DLLInitMeasurement.restype = c_int
 	status = dll.DLLInitMeasurement(settings)
 	if status != 0:
 		raise Exception(convert_error_code_to_msg(status))
+	_measurement_dimensions = dimensions
+
+def _get_measurement_dimensions(drvno: int) -> Tuple[int, int, int, int]:
+	if _measurement_dimensions is not None:
+		return _measurement_dimensions[drvno]
+	camera = settings.camera_settings[drvno]
+	return int(camera.pixel), int(settings.nos), int(settings.nob), max(1, int(camera.camcnt))
 
 def start_measurement_blocking():
 	"""
@@ -503,7 +518,8 @@ def copy_all_data(drvno: int) -> List[int]:
 	Raises:
 		Exception: If the DLL call returns a non-zero status (error), an exception is raised with the error message.
 	"""
-	frame_buffer0 = (c_uint16 * (settings.camera_settings[drvno].pixel * settings.nos * settings.nob * settings.camera_settings[drvno].camcnt))(0)
+	pixel, nos, nob, camcnt = _get_measurement_dimensions(drvno)
+	frame_buffer0 = (c_uint16 * (pixel * nos * nob * camcnt))(0)
 	dll.DLLCopyAllData.argtypes = [c_uint32, POINTER(c_uint16)]
 	dll.DLLCopyAllData.restype = c_int
 	status = dll.DLLCopyAllData(c_uint32(drvno), frame_buffer0)
@@ -525,7 +541,7 @@ def copy_all_data_2d(drvno: int) -> List[List[int]]:
 		Exception: If the DLL call returns a non-zero status (error), an exception is raised with the error message.
 	"""
 	frame_buffer_1d = copy_all_data(drvno)
-	pixel = settings.camera_settings[drvno].pixel
+	pixel, _, _, _ = _get_measurement_dimensions(drvno)
 	nrows = len(frame_buffer_1d) // pixel
 	frame_buffer_2d = [frame_buffer_1d[i*pixel:(i+1)*pixel] for i in range(nrows)]
 	return frame_buffer_2d

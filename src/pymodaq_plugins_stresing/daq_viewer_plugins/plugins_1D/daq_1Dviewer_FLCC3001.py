@@ -54,7 +54,7 @@ class DAQ_1DViewer_FLCC3001(DAQ_Viewer_base):
     params = comon_parameters+[
         {'title': 'Acquisition Settings:', 'name': 'acq_settings', 'type': 'group', 'children': [
 
-                {'title': 'Number of samples:', 'name': 'nos', 'type': 'int', 'value': 1000, 'default': 1000, 'min': 2, 'max':4294967295,'tip':'There are (nos-frames dumped)/2 frames for each pump state and each channel'},
+                {'title': 'Number of samples:', 'name': 'nos', 'type': 'int', 'value': 1000, 'default': 1000, 'min': 4, 'max':4294967295,'tip':'At least four camera lines are required; there are (nos-frames dumped)/2 frames for each pump state and each channel'},
                 {'title': 'Number of blocks:', 'name': 'nob', 'type': 'int', 'value': 1, 'default': 1, 'min': 1, 'max':4294967295},
                 {'title': 'First frames dumped:','name': 'first_frames_dumped','type': 'int','value': 0,'default': 0,'min': 0,'max': stresing.settings.nos, 'tip':'The first frames are overexposed due to detector specificities (see section x.x.x in the documentation)'}
         ]},
@@ -183,16 +183,16 @@ class DAQ_1DViewer_FLCC3001(DAQ_Viewer_base):
         return Axis(data=wavelength_axis, label='Wavelength', units='nm', index=0)
 
     def _create_preview_data(self, n_pixels):
-        data_channels = DataFromPlugins(name='stresing',
+        data_channels = DataFromPlugins(name='Camera channels',
                                         data=[np.zeros(n_pixels), np.zeros(n_pixels)],
                                         dim='Data1D',
                                         labels=['Channel A (signal)', 'Channel B (ref)'],
                                         axes=[self.x_axis])
-        if self.settings['output'] == 'delta_A':
-            data_output = DataFromPlugins(name='stresing', data=[np.zeros(n_pixels)],
+        if self.settings.child('data_plot', 'output').value() == 'delta_A':
+            data_output = DataFromPlugins(name='Calculated output', data=[np.zeros(n_pixels)],
                                           dim='Data1D', labels=['delta A'], axes=[self.x_axis])
         else:
-            data_output = DataFromPlugins(name='stresing',
+            data_output = DataFromPlugins(name='Calculated output',
                                           data=[np.zeros(n_pixels), np.zeros(n_pixels)],
                                           dim='Data1D', labels=['Pump off', 'Pump on'], axes=[self.x_axis])
         photodiode = DataFromPlugins(name='Photodiodes', data=[np.array([0.]), np.array([0.])],
@@ -214,6 +214,11 @@ class DAQ_1DViewer_FLCC3001(DAQ_Viewer_base):
         """
         if self._acquisition_active:
             raise RuntimeError('An acquisition is already in progress')
+
+        nos = int(self.settings.child('acq_settings', 'nos').value())
+        first_frames_dumped = int(self.settings.child('acq_settings', 'first_frames_dumped').value())
+        if nos < 4 or first_frames_dumped < 0 or nos - first_frames_dumped < 4:
+            raise ValueError('At least four camera lines must remain after discarding the initial lines.')
 
         self.controller.init_measurement()
         self._acquisition_active = True
@@ -237,7 +242,7 @@ class DAQ_1DViewer_FLCC3001(DAQ_Viewer_base):
             raise ValueError('At least four camera lines must remain after discarding the initial lines.')
         complete_frames = frame_buffer_2d[:complete_frame_count]
         """TODO Add the reference correction (or the B matrix correction)"""
-        if self.settings['output'] == 'delta_A':
+        if self.settings.child('data_plot', 'output').value() == 'delta_A':
             off_sig, on_sig = np.maximum(complete_frames[2::4], 1.0), np.maximum(complete_frames[::4], 1.0)
             arrays, labels = [np.mean(-np.log10(on_sig / off_sig),axis=0)], ['delta A']
         else:
@@ -245,12 +250,12 @@ class DAQ_1DViewer_FLCC3001(DAQ_Viewer_base):
                       np.maximum(np.mean(complete_frames[::4],axis=0), 1.0)]
             labels = ['Counts'] if len(arrays) == 1 else ['Pump off', 'Pump on']
         data_dA = DataToExport('stresing', data=[DataFromPlugins(
-            name='stresing', data=arrays, dim='Data1D', labels=labels, axes=[self.x_axis])])
+            name='Calculated output', data=arrays, dim='Data1D', labels=labels, axes=[self.x_axis])])
 
         avgA, avgB = (np.maximum(np.mean(complete_frames[::2],axis=0), 1.0),
                       np.maximum(np.mean(complete_frames[1::2],axis=0), 1.0))
         data_channel = DataToExport('stresing',
-                                    data=[DataFromPlugins(name='stresing', data=[avgA, avgB],
+                                    data=[DataFromPlugins(name='Camera channels', data=[avgA, avgB],
                                                           dim='Data1D',
                                                           labels=['Channel A (signal)', 'Channel B (ref)'],
                                                           axes=[self.x_axis])])
@@ -275,7 +280,11 @@ class DAQ_1DViewer_FLCC3001(DAQ_Viewer_base):
 
         self._acquisition_active = False
         frame_buffer_2d = self.controller.copy_all_data_2d(drvno=drvno)
-        self.dte_signal.emit(self._build_data_to_export(frame_buffer_2d))
+        data_to_export = self._build_data_to_export(frame_buffer_2d)
+        self.dte_signal.emit(self._process_data_to_export(data_to_export))
+
+    def _process_data_to_export(self, data_to_export):
+        return data_to_export
 
     def stop(self):
         """Stop the current grab hardware wise if necessary"""

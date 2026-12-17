@@ -1,3 +1,6 @@
+import os
+os.environ["QT_API"] = "pyside6" #for pycharm compatibility
+
 from collections import deque
 
 import numpy as np
@@ -7,7 +10,7 @@ from pymodaq.utils.data import DataFromPlugins
 from pymodaq_data.data import DataToExport
 
 from pymodaq_plugins_stresing.daq_viewer_plugins.plugins_1D.daq_1Dviewer_FLCC3001 import (
-    DAQ_1DViewer_FLCC3001, drvno)
+    DAQ_1DViewer_FLCC3001)
 
 
 class DAQ_1DViewer_FLCC3001_std(DAQ_1DViewer_FLCC3001):
@@ -59,8 +62,30 @@ class DAQ_1DViewer_FLCC3001_std(DAQ_1DViewer_FLCC3001):
         if (self._scan_buffer.maxlen != window_size
                 or (self._scan_buffer and self._scan_buffer[-1].shape != scan_data.shape)):
             self._scan_buffer = deque(maxlen=window_size)
+            self._scan_mean = np.zeros_like(scan_data, dtype=float)
+            self._scan_m2 = np.zeros_like(scan_data, dtype=float)
+        elif not self._scan_buffer:
+            self._scan_mean = np.zeros_like(scan_data, dtype=float)
+            self._scan_m2 = np.zeros_like(scan_data, dtype=float)
+
+        if len(self._scan_buffer) == window_size:
+            oldest_scan = self._scan_buffer.popleft()
+            current_count = len(self._scan_buffer) + 1
+            remaining_count = current_count - 1
+            if remaining_count:
+                previous_mean = self._scan_mean.copy()
+                self._scan_mean = (current_count * previous_mean - oldest_scan) / remaining_count
+                self._scan_m2 -= (oldest_scan - previous_mean) * (oldest_scan - self._scan_mean)
+            else:
+                self._scan_mean.fill(0)
+                self._scan_m2.fill(0)
+
+        count = len(self._scan_buffer) + 1
+        delta = scan_data - self._scan_mean
+        self._scan_mean += delta / count
+        self._scan_m2 += delta * (scan_data - self._scan_mean)
         self._scan_buffer.append(scan_data)
-        standard_deviation = np.std(np.stack(self._scan_buffer), axis=0)
+        standard_deviation = np.sqrt(np.maximum(self._scan_m2 / count, 0))
 
         std_data = []
         first_value = 0
@@ -76,14 +101,8 @@ class DAQ_1DViewer_FLCC3001_std(DAQ_1DViewer_FLCC3001):
 
         return DataToExport('stresing', data=dte.data + std_data)
 
-    def _on_measurement_done(self):
-        if not self._acquisition_active:
-            return
-
-        self._acquisition_active = False
-        frame_buffer_2d = self.controller.copy_all_data_2d(drvno=drvno)
-        dte = self._build_data_to_export(frame_buffer_2d)
-        self.dte_signal.emit(self._add_rolling_std(dte))
+    def _process_data_to_export(self, data_to_export):
+        return self._add_rolling_std(data_to_export)
 
 
 if __name__ == '__main__':

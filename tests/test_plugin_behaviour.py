@@ -20,12 +20,13 @@ from pymodaq_plugins_stresing.daq_viewer_plugins.plugins_1D.daq_1Dviewer_FLCC300
     DAQ_1DViewer_FLCC3001, stresing)
 from pymodaq_plugins_stresing.daq_viewer_plugins.plugins_1D.daq_1Dviewer_FLCC3001_std import (
     DAQ_1DViewer_FLCC3001_std)
+from pymodaq_plugins_stresing.hardware.stresing import core as stresing_core
 from example_mock_plugins import DAQ_Move_Fake, DAQ_1DViewer_Fake, DAQ_MultiAxes_Fake
 
 
 class _FakePluginSettings(dict):
     def child(self, *names):
-        defaults = {'axis_type': 'Pixel', 'calibration_file': '', 'first_frames_dumped': 0}
+        defaults = {'axis_type': 'Pixel', 'calibration_file': '', 'first_frames_dumped': 0, 'nos': 1000}
         return SimpleNamespace(value=lambda: self.get(names[-1], defaults.get(names[-1])))
 
 
@@ -127,6 +128,7 @@ def test_flcc3001_emits_each_channel_after_async_acquisition_completes():
         x_axis=Axis(data=np.arange(13), label='Pixel', units='pixel', index=0),
         _acquisition_active=False,
         dte_signal=SimpleNamespace(emit=emitted.append),
+        _process_data_to_export=lambda data_to_export: data_to_export,
     )
     plugin._build_data_to_export = lambda frame_buffer: DAQ_1DViewer_FLCC3001._build_data_to_export(
         plugin, frame_buffer)
@@ -151,6 +153,77 @@ def test_flcc3001_emits_each_channel_after_async_acquisition_completes():
     assert len(output_data.data) == 2
 
 
+@pytest.mark.parametrize(('nos', 'first_frames_dumped'), [(3, 0), (7, 4)])
+def test_flcc3001_rejects_acquisition_with_fewer_than_four_usable_lines(nos, first_frames_dumped):
+    calls = []
+    plugin = SimpleNamespace(
+        controller=SimpleNamespace(
+            init_measurement=lambda: calls.append('init'),
+            start_measurement_nonblocking=lambda: calls.append('start')),
+        settings=_FakePluginSettings(nos=nos, first_frames_dumped=first_frames_dumped),
+        _acquisition_active=False,
+    )
+
+    with pytest.raises(ValueError, match='At least four camera lines'):
+        DAQ_1DViewer_FLCC3001.grab_data(plugin)
+
+    assert calls == []
+    assert plugin._acquisition_active is False
+
+
+def test_flcc3001_allows_minimum_four_line_acquisition():
+    calls = []
+    plugin = SimpleNamespace(
+        controller=SimpleNamespace(
+            init_measurement=lambda: calls.append('init'),
+            start_measurement_nonblocking=lambda: calls.append('start')),
+        settings=_FakePluginSettings(nos=4, first_frames_dumped=0),
+        _acquisition_active=False,
+    )
+
+    DAQ_1DViewer_FLCC3001.grab_data(plugin)
+
+    assert calls == ['init', 'start']
+    assert plugin._acquisition_active is True
+
+
+@pytest.mark.parametrize(('camcnt', 'effective_camcnt'), [(2, 2), (0, 1)])
+def test_stresing_copy_uses_initialized_measurement_dimensions(monkeypatch, camcnt, effective_camcnt):
+    settings = SimpleNamespace(
+        nos=4,
+        nob=2,
+        camera_settings=[SimpleNamespace(pixel=5, camcnt=camcnt)],
+    )
+    copied_buffer_sizes = []
+
+    def init_measurement(_settings):
+        return 0
+
+    def copy_all_data(_drvno, buffer):
+        copied_buffer_sizes.append(len(buffer))
+        for index in range(len(buffer)):
+            buffer[index] = index
+        return 0
+
+    monkeypatch.setattr(stresing_core, 'settings', settings)
+    monkeypatch.setattr(stresing_core, 'dll', SimpleNamespace(
+        DLLInitMeasurement=init_measurement,
+        DLLCopyAllData=copy_all_data,
+    ))
+    monkeypatch.setattr(stresing_core, '_measurement_dimensions', None, raising=False)
+
+    stresing_core.init_measurement()
+    settings.nos = 2
+    settings.nob = 1
+    settings.camera_settings[0].pixel = 3
+
+    rows = stresing_core.copy_all_data_2d(0)
+
+    assert copied_buffer_sizes == [5 * 4 * 2 * effective_camcnt]
+    assert len(rows) == 4 * 2 * effective_camcnt
+    assert all(len(row) == 5 for row in rows)
+
+
 def test_flcc3001_ignores_unpaired_measurements_at_end_of_acquisition():
     emitted = []
     rows = np.zeros((6, 13))
@@ -163,6 +236,7 @@ def test_flcc3001_ignores_unpaired_measurements_at_end_of_acquisition():
         x_axis=Axis(data=np.arange(13), label='Pixel', units='pixel', index=0),
         _acquisition_active=True,
         dte_signal=SimpleNamespace(emit=emitted.append),
+        _process_data_to_export=lambda data_to_export: data_to_export,
     )
     plugin._build_data_to_export = lambda frame_buffer: DAQ_1DViewer_FLCC3001._build_data_to_export(
         plugin, frame_buffer)
@@ -192,6 +266,7 @@ def test_flcc3001_ignores_configured_initial_lines_in_all_outputs():
         x_axis=Axis(data=np.arange(13), label='Pixel', units='pixel', index=0),
         _acquisition_active=True,
         dte_signal=SimpleNamespace(emit=emitted.append),
+        _process_data_to_export=lambda data_to_export: data_to_export,
     )
     plugin._build_data_to_export = lambda frame_buffer: DAQ_1DViewer_FLCC3001._build_data_to_export(
         plugin, frame_buffer)
@@ -261,9 +336,9 @@ def test_flcc3001_initialization_preview_matches_selected_output(monkeypatch, ou
     assert initialized is True
     preview_data = previews[0].data
     assert len(preview_data) == 3
-    assert preview_data[0].name == 'stresing'
+    assert preview_data[0].name == 'Camera channels'
     assert preview_data[0].labels == ['Channel A (signal)', 'Channel B (ref)']
-    assert preview_data[1].name == 'stresing'
+    assert preview_data[1].name == 'Calculated output'
     assert preview_data[1].labels == output_labels
     assert len(preview_data[1].data) == len(output_labels)
     assert preview_data[2].dim == 'Data0D'
@@ -360,9 +435,10 @@ def test_flcc3001_std_adds_sliding_deviation_for_every_curve():
     )
 
     def make_data(channel_a, channel_b, delta_a, pixel_10, pixel_12):
-        channels = DataFromPlugins(name='stresing', data=[channel_a, channel_b], dim='Data1D',
+        channels = DataFromPlugins(name='Camera channels',
+                                   data=[np.asarray(channel_a), np.asarray(channel_b)], dim='Data1D',
                                    labels=['Channel A (signal)', 'Channel B (ref)'], axes=[axis])
-        output = DataFromPlugins(name='stresing', data=[delta_a], dim='Data1D',
+        output = DataFromPlugins(name='Calculated output', data=[np.asarray(delta_a)], dim='Data1D',
                                  labels=['delta A'], axes=[axis])
         photodiode = DataFromPlugins(name='Photodiodes',
                                      data=[np.array([pixel_10]), np.array([pixel_12])],
@@ -377,6 +453,8 @@ def test_flcc3001_std_adds_sliding_deviation_for_every_curve():
         plugin, make_data([7, 8], [16, 26], [12, 16], 300, 600))
 
     assert len(result.data) == 6
+    assert result.data[3].name == 'Camera channels std 1'
+    assert result.data[4].name == 'Calculated output std 2'
     assert result.data[3].labels == ['std Channel A (signal)', 'std Channel B (ref)']
     assert result.data[4].labels == ['std delta A']
     assert result.data[5].dim == 'Data0D'
@@ -388,8 +466,47 @@ def test_flcc3001_std_adds_sliding_deviation_for_every_curve():
     np.testing.assert_allclose(result.data[5].data[1], [100])
 
 
-def test_flcc3001_async_hook_delivers_data_through_qt_signal(qapp, monkeypatch):
+def test_flcc3001_std_does_not_restack_the_rolling_window(monkeypatch):
+    axis = Axis(data=np.arange(2), label='Pixel', units='pixel', index=0)
+    settings = SimpleNamespace(
+        child=lambda *names: SimpleNamespace(value=lambda: {'std_toggle': True, 'std_scans': 2}[names[-1]]))
+    plugin = SimpleNamespace(
+        settings=settings,
+        _scan_buffer=deque(),
+        _make_std_data=DAQ_1DViewer_FLCC3001_std._make_std_data,
+    )
+
+    def forbid_stack(*args, **kwargs):
+        pytest.fail('Rolling std should not stack the full acquisition window')
+
+    monkeypatch.setattr(np, 'stack', forbid_stack)
+
+    def make_data(curves):
+        data = DataFromPlugins(name='Camera channels', data=curves, dim='Data1D',
+                               labels=['A', 'B'], axes=[axis])
+        return DataToExport('stresing', data=[data])
+
+    DAQ_1DViewer_FLCC3001_std._add_rolling_std(
+        plugin, make_data([np.array([1., 3.]), np.array([2., 6.])]))
+    result = DAQ_1DViewer_FLCC3001_std._add_rolling_std(
+        plugin, make_data([np.array([3., 7.]), np.array([6., 14.])]))
+
+    np.testing.assert_allclose(result.data[1].data[0], [1., 2.])
+    np.testing.assert_allclose(result.data[1].data[1], [2., 4.])
+
+
+def test_flcc3001_std_completion_handler_is_inherited_from_parent():
+    assert '_on_measurement_done' not in DAQ_1DViewer_FLCC3001_std.__dict__
+
+
+@pytest.mark.parametrize(('viewer_class', 'expected_data_count'), [
+    (DAQ_1DViewer_FLCC3001, 3),
+    (DAQ_1DViewer_FLCC3001_std, 6),
+])
+def test_flcc3001_async_hook_delivers_data_through_qt_signal(
+        qapp, monkeypatch, viewer_class, expected_data_count):
     callbacks = []
+    copy_calls = []
     rows = np.zeros((4, 13))
     rows[:, :2] = [[1, 2], [10, 20], [3, 4], [30, 40]]
     rows[:, 10] = [11, 12, 13, 14]
@@ -401,21 +518,28 @@ def test_flcc3001_async_hook_delivers_data_through_qt_signal(qapp, monkeypatch):
         camera_settings=[SimpleNamespace(pixel=13)]))
     monkeypatch.setattr(stresing, 'init_measurement', lambda: None)
     monkeypatch.setattr(stresing, 'start_measurement_nonblocking', lambda: callbacks[0]())
-    monkeypatch.setattr(stresing, 'copy_all_data_2d', lambda drvno: rows)
+    monkeypatch.setattr(stresing, 'copy_all_data_2d',
+                        lambda drvno: copy_calls.append(drvno) or rows)
     monkeypatch.setattr(stresing, 'exit_driver', lambda: None)
 
-    plugin = make_detector(DAQ_1DViewer_FLCC3001)
+    plugin = make_detector(viewer_class)
     try:
         dte = grab_and_wait(plugin)
     finally:
         plugin.close()
 
-    assert len(dte) == 3
+    assert len(dte) == expected_data_count
+    assert copy_calls == [0]
+    assert dte[0].name == 'Camera channels'
+    assert dte[1].name == 'Calculated output'
     np.testing.assert_array_equal(dte[0].data[0][:2], [2, 3])
     np.testing.assert_array_equal(dte[0].data[1][:2], [20, 30])
     assert dte[2].dim == 'Data0D'
-    np.testing.assert_array_equal(dte[2].data[0], [11.5])
-    np.testing.assert_array_equal(dte[2].data[1], [21.5])
+    np.testing.assert_array_equal(dte[2].data[0], [12.5])
+    np.testing.assert_array_equal(dte[2].data[1], [22.5])
+    if viewer_class is DAQ_1DViewer_FLCC3001_std:
+        assert [data.name for data in dte.data[3:]] == [
+            'Camera channels std 1', 'Calculated output std 2', 'Photodiodes std 3']
 
 
 def test_flcc3001_stop_ignores_late_completion():
