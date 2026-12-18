@@ -49,7 +49,7 @@ Below is the list of instruments included in this plugin
 Viewer1D
 ++++++++
 
-* **FLCC3001**: control of FLCC3001 1D detector
+* **FLCC3001**: control of FLCC3001 1D detector, with pixel 10 and 12 photodiode traces averaged over a configurable number of lines.
 
 
 Installation instructions
@@ -59,6 +59,14 @@ Installation instructions
 * Operating system’s version.
 * Stresing python already contains all the files needed.
 * The config.ini file in src/pymodaq_plugins_stresing/hardware must be modified according to your setup.
+
+Calibration
+===========
+
+In the FLCC3001 viewer's ``Calibration`` settings, select ``Wavelength`` and choose a text or CSV file. It may contain
+one wavelength in nm per pixel, in pixel order, or two columns: zero-based pixel position and wavelength in nm. The
+two-column form supports interpolation and must cover the full camera pixel range. An optional header and ``#`` comments
+are accepted.
 
 
 Development
